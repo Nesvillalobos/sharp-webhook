@@ -84,6 +84,25 @@ class SeamlessWebhookHandler:
             logger.error(f"❌ Salesforce token refresh failed: {e}")
             self.sf_token = "DEMO_MODE"
             
+    # Sharp Promo = hotels/cruise ONLY. Skip beauty/nail contacts.
+    SKIP_INDUSTRIES = ['cosmetics', 'beauty', 'nail', 'salon', 'spa', 'hair care']
+    
+    def is_wrong_industry(self, contact):
+        """Skip beauty/nail contacts — those belong to Tones/Zoho"""
+        company = (contact.get('company', '') or '').lower()
+        title = (contact.get('title', '') or '').lower()
+        industries = [i.lower() for i in (contact.get('industries', []) or [])]
+        
+        beauty_keywords = ['nail', 'beauty supply', 'cosmetic', 'salon', 'hair care', 'spa supply', 'lash', 'wax']
+        for kw in beauty_keywords:
+            if kw in company or kw in title:
+                return True
+        for ind in industries:
+            for skip in self.SKIP_INDUSTRIES:
+                if skip in ind:
+                    return True
+        return False
+    
     def is_existing_customer(self, company, email):
         known_customers = [
             'four seasons', 'ritz-carlton', 'st. regis bal harbour', 'trump',
@@ -212,6 +231,26 @@ class TonesZohoHandler:
         except Exception as e:
             logger.error(f"❌ Zoho auth error: {e}")
             self.zoho_token = None
+    
+    # Tones = beauty/nail ONLY. Skip hotel/cruise contacts.
+    def is_wrong_industry(self, contact):
+        """Skip hotel/cruise contacts — those belong to Sharp Promo/Salesforce"""
+        company = (contact.get('company', '') or '').lower()
+        title = (contact.get('title', '') or '').lower()
+        industries = [i.lower() for i in (contact.get('industries', []) or [])]
+        
+        hotel_keywords = ['hotel', 'resort', 'hospitality', 'cruise', 'marriott', 'hilton',
+            'hyatt', 'ihg', 'intercontinental', 'westin', 'sheraton', 'four seasons',
+            'ritz-carlton', 'carnival', 'norwegian', 'royal caribbean', 'celebrity cruises',
+            'wyndham', 'radisson', 'best western', 'holiday inn', 'aloft', 'moxy',
+            'fontainebleau', 'trump hotel', 'st. regis', 'w hotel']
+        for kw in hotel_keywords:
+            if kw in company or kw in title:
+                return True
+        for ind in industries:
+            if any(h in ind for h in ['hospitality', 'hotel', 'cruise', 'travel', 'lodging']):
+                return True
+        return False
     
     def check_zoho_duplicate(self, company, email):
         if not self.zoho_token:
@@ -354,6 +393,12 @@ def process_webhook():
         
         if not name or not company:
             return jsonify({"status": "skip", "reason": "incomplete"})
+        
+        # Industry filter: skip beauty/nail contacts (those go to Tones/Zoho)
+        if handler.is_wrong_industry(contact):
+            logger.info(f"⏭️ Sharp skip (beauty/nail): {name} at {company}")
+            handler.stats['duplicates_skipped'] += 1
+            return jsonify({"status": "skip", "reason": "wrong_industry_beauty"})
             
         if handler.is_existing_customer(company, email):
             handler.stats['duplicates_skipped'] += 1
@@ -403,6 +448,12 @@ def process_tones_webhook():
         
         if not name or not company:
             return jsonify({"status": "skip", "reason": "incomplete"})
+        
+        # Industry filter: skip hotel/cruise contacts (those go to Sharp/Salesforce)
+        if tones_handler.is_wrong_industry(contact):
+            logger.info(f"⏭️ Tones skip (hotel/cruise): {name} at {company}")
+            tones_handler.stats['duplicates_skipped'] += 1
+            return jsonify({"status": "skip", "reason": "wrong_industry_hotel"})
         
         if tones_handler.check_zoho_duplicate(company, email):
             tones_handler.stats['duplicates_skipped'] += 1
