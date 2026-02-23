@@ -118,6 +118,20 @@ class SeamlessWebhookHandler:
                     return True
         return False
         
+    def _sf_request(self, method, url, retried=False, **kwargs):
+        """Salesforce API call with automatic token refresh on 401."""
+        kwargs.setdefault('headers', self.sf_headers)
+        kwargs.setdefault('timeout', 10)
+        response = requests.request(method, url, **kwargs)
+        if response.status_code == 401 and not retried:
+            logger.info("🔄 Salesforce token expired, refreshing...")
+            self.refresh_salesforce_token()
+            if self.sf_token == "DEMO_MODE":
+                return response
+            kwargs['headers'] = self.sf_headers
+            return self._sf_request(method, url, retried=True, **kwargs)
+        return response
+
     def email_exists_in_salesforce(self, email):
         if self.sf_token == "DEMO_MODE" or not email:
             return False
@@ -125,7 +139,7 @@ class SeamlessWebhookHandler:
             escaped_email = email.replace("'", "\\'")
             query = f"SELECT Id FROM Lead WHERE Email = '{escaped_email}' LIMIT 1"
             url = f"{self.sf_instance}/services/data/v66.0/query"
-            response = requests.get(url, headers=self.sf_headers, params={'q': query}, timeout=10)
+            response = self._sf_request('GET', url, params={'q': query})
             if response.status_code == 200:
                 return response.json().get('totalSize', 0) > 0
         except Exception as e:
@@ -167,7 +181,7 @@ class SeamlessWebhookHandler:
             lead_data = {k: v for k, v in lead_data.items() if v}
             
             url = f"{self.sf_instance}/services/data/v66.0/sobjects/Lead"
-            response = requests.post(url, headers=self.sf_headers, json=lead_data, timeout=10)
+            response = self._sf_request('POST', url, json=lead_data)
             
             if response.status_code == 201:
                 lead_id = response.json()['id']
@@ -252,24 +266,34 @@ class TonesZohoHandler:
                 return True
         return False
     
+    def _zoho_request(self, method, url, retried=False, **kwargs):
+        """Zoho API call with automatic token refresh on 401."""
+        kwargs.setdefault('headers', self.zoho_headers)
+        kwargs.setdefault('timeout', 10)
+        response = requests.request(method, url, **kwargs)
+        if response.status_code == 401 and not retried:
+            logger.info("🔄 Zoho token expired, refreshing...")
+            self.refresh_zoho_token()
+            if not self.zoho_token:
+                return response
+            kwargs['headers'] = self.zoho_headers
+            return self._zoho_request(method, url, retried=True, **kwargs)
+        return response
+
     def check_zoho_duplicate(self, company, email):
         if not self.zoho_token:
             return False
         try:
-            r = requests.get('https://www.zohoapis.com/crm/v2/Leads/search',
-                headers=self.zoho_headers,
-                params={'criteria': f'(Company:equals:{company})'},
-                timeout=10)
+            r = self._zoho_request('GET', 'https://www.zohoapis.com/crm/v2/Leads/search',
+                params={'criteria': f'(Company:equals:{company})'})
             if r.status_code == 200 and r.text and r.json().get('data'):
                 return True
         except:
             pass
         if email:
             try:
-                r = requests.get('https://www.zohoapis.com/crm/v2/Leads/search',
-                    headers=self.zoho_headers,
-                    params={'criteria': f'(Email:equals:{email})'},
-                    timeout=10)
+                r = self._zoho_request('GET', 'https://www.zohoapis.com/crm/v2/Leads/search',
+                    params={'criteria': f'(Email:equals:{email})'})
                 if r.status_code == 200 and r.text and r.json().get('data'):
                     return True
             except:
@@ -320,27 +344,13 @@ class TonesZohoHandler:
         lead_data = {k: v for k, v in lead_data.items() if v}
         
         try:
-            r = requests.post('https://www.zohoapis.com/crm/v2/Leads',
-                headers=self.zoho_headers,
-                json={'data': [lead_data]},
-                timeout=10)
+            r = self._zoho_request('POST', 'https://www.zohoapis.com/crm/v2/Leads',
+                json={'data': [lead_data]})
             if r.status_code in [200, 201] and 'SUCCESS' in r.text:
                 lead_id = r.json()['data'][0]['details']['id']
                 logger.info(f"✅ Zoho: {full_name} at {company} → {lead_id}")
                 return lead_id
             else:
-                # Token might be expired, try refresh
-                if r.status_code == 401:
-                    logger.info("🔄 Zoho token expired, refreshing...")
-                    self.refresh_zoho_token()
-                    r2 = requests.post('https://www.zohoapis.com/crm/v2/Leads',
-                        headers=self.zoho_headers,
-                        json={'data': [lead_data]},
-                        timeout=10)
-                    if r2.status_code in [200, 201] and 'SUCCESS' in r2.text:
-                        lead_id = r2.json()['data'][0]['details']['id']
-                        logger.info(f"✅ Zoho (retry): {full_name} at {company} → {lead_id}")
-                        return lead_id
                 logger.error(f"❌ Zoho save failed: {r.text[:150]}")
                 return None
         except Exception as e:
